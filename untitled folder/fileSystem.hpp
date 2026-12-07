@@ -19,6 +19,7 @@ using namespace std;
 
 class FD {
 	public:
+		// Identifies the inode and the next byte position used by reads.
 		int inodeBlockNum;
 		int fileptr;
 };
@@ -27,10 +28,12 @@ class FD {
 class FileSystem
 {
 	Disk* _disk;
+	// System-wide table of currently open file descriptors.
 	FD*   _openFiles[NUM_INODES];
 	
 	
 	public:
+		// Creates the superblock, empty inode table, and initial free-block chain.
 		void format( int diskSizeInKB, string& path );
 		
 		int closef(FD& stream);

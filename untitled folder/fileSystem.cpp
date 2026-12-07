@@ -39,6 +39,7 @@ void FileSystem::format( int diskSizeInKB, string& path )
 
     int firstFreeBlock = numInodes + 1;
 
+    // Block 0 stores the superblock; the following blocks store inodes.
     SuperBlock superBlock(
         diskSizeInKB,
         numInodes,
@@ -59,6 +60,7 @@ void FileSystem::format( int diskSizeInKB, string& path )
     {
         char block[BLOCK_SIZE] = {};
 
+        // Each free block stores the number of the next free block.
         int nextBlock = (i == diskSizeInKB - 1) ? -1 : i + 1;
 
         intToByteArray(nextBlock, block, 0);
@@ -66,11 +68,6 @@ void FileSystem::format( int diskSizeInKB, string& path )
         _disk->writeBlock(i, block, BLOCK_SIZE);
     }
 
-    // complete implementation of this function
-    // you must use the functions read/writeSuperblock() & read/writeInode()
-	// formatting requires that you setup the superblock, write empty inodes,
-	// and setup your free list for the remaining blocks
-		    
 }
 
 /**
@@ -113,7 +110,7 @@ FD* FileSystem::openf(string& name)
         int numInodes = superBlock->getNumberOfInodes();
         int inodeBlockNum = -1;
 
-        // Search for the file
+        // Reuse an existing inode when the name is already present.
         for (int i = 0; i < numInodes; i++)
         {
             string emptyFilename = "";
@@ -121,15 +118,16 @@ FD* FileSystem::openf(string& name)
 
             readInode(inode, i + 1);
 
-            if (inode.getType() != 0 &&
-                inode.getFilename().substr(0, name.length()) == name)
+            string existingName(inode.getFilename().c_str());
+
+            if (inode.getType() != 0 && existingName == name)
             {
                 inodeBlockNum = i + 1;
                 break;
             }
         }
 
-        // If the file does not exist, find a free inode
+        // Otherwise, allocate the first unused inode for the new file.
         if (inodeBlockNum == -1)
         {
             for (int i = 0; i < numInodes; i++)
@@ -243,6 +241,7 @@ int FileSystem::readf(FD& stream, char* data, int size)
 
         while (bytesRead < bytesToRead)
         {
+            // Convert the byte cursor into a file block and an offset in that block.
             int blockIndex = stream.fileptr / BLOCK_SIZE;
             int blockOffset = stream.fileptr % BLOCK_SIZE;
 
@@ -327,6 +326,7 @@ int FileSystem::writef(FD& stream, char* data, int size)
 
         while (bytesWritten < size)
         {
+            // Writes append from the current end of the file, allocating blocks as needed.
             int blockIndex = position / BLOCK_SIZE;
             int blockOffset = position % BLOCK_SIZE;
 
@@ -439,7 +439,6 @@ SuperBlock* FileSystem::readSuperBlock( )
 	// read start of free block to disk
 	int firstFreeBlock= byteArrayToInt(buffer,8);
 
-	// finish implementing this function 
 	SuperBlock* superBlock= new SuperBlock(numDiskBlocks,numInodes, firstFreeBlock);
 	
 	return superBlock;
@@ -454,7 +453,7 @@ SuperBlock* FileSystem::readSuperBlock( )
 void FileSystem::writeSuperBlock(SuperBlock& superBlock )
 {
 	// setup buffer to be written to disk
-	char buffer[BLOCK_SIZE];
+	char buffer[BLOCK_SIZE] = {};
 			
 	// write number of disk blocks into buffer
 	intToByteArray( superBlock.getNumberOfDiskBlocks(), buffer, 0);
@@ -491,7 +490,6 @@ void FileSystem::readInode(Inode& inode, int blockNumber)
 		throw runtime_error ("unable to read Inode");
 	}
 
-    // finish implementing this method
 	 int type = byteArrayToInt(block, 0);
     int owner = byteArrayToInt(block, 4);
     int filesize = byteArrayToInt(block, 8);
@@ -516,15 +514,11 @@ void FileSystem::readInode(Inode& inode, int blockNumber)
 */
 void FileSystem::writeInode(Inode& inode, int blockNumber)
 {
-	// implement this function
 	if (blockNumber < 0 || blockNumber >= _disk->getSize())
     {
         throw runtime_error("Invalid inode block number");
     }
 	char block[BLOCK_SIZE]={};
-	//added because ran into runtime error
-
-
 	intToByteArray(inode.getType(), block, 0);
 	intToByteArray(inode.getOwner(),block, 4);
 	intToByteArray(inode.getFilesize(), block, 8);
@@ -550,6 +544,8 @@ void FileSystem::printInodes()
 {
 	 SuperBlock* superBlock = readSuperBlock();
     int numInodes = superBlock->getNumberOfInodes();
+    int freeInodes = 0;
+    int usedInodes = 0;
 
     cout << "\n========== INODES ==========\n";
 
@@ -565,10 +561,12 @@ void FileSystem::printInodes()
         if (inode.getType() == 0)
         {
             cout << "FREE\n";
+            freeInodes++;
         }
         else
         {
             cout << "IN USE\n";
+            usedInodes++;
             cout << "  Filename: " << inode.getFilename().c_str() << "\n";
             cout << "  Owner: " << inode.getOwner() << "\n";
             cout << "  File size: " << inode.getFilesize() << " bytes\n";
@@ -587,6 +585,8 @@ void FileSystem::printInodes()
         }
     }
 
+    cout << "  Free i-nodes: " << freeInodes << "\n";
+    cout << "  In-use i-nodes: " << usedInodes << "\n";
     cout << "============================\n";
 
     delete superBlock;
@@ -601,6 +601,42 @@ void FileSystem::printFreeBlocks()
 
     int currentBlock = superBlock->getFirstBlockFreeList();
     int totalFreeBlocks = 0;
+    int usedDataBlocks = 0;
+    bool usedDataBlock[NUM_INODES * MAX_POINTERS] = {};
+
+    cout << "\n========== SUPERBLOCK ==========\n";
+    cout << "  Total disk blocks: " << superBlock->getNumberOfDiskBlocks() << "\n";
+    cout << "  Number of i-nodes: " << superBlock->getNumberOfInodes() << "\n";
+    cout << "  First free block: " << superBlock->getFirstBlockFreeList() << "\n";
+
+    // Mark blocks referenced by allocated inodes so data use is counted once.
+    for (int i = 0; i < superBlock->getNumberOfInodes(); i++)
+    {
+        string emptyFilename = "";
+        Inode inode(0, 0, 0, emptyFilename);
+        readInode(inode, i + 1);
+
+        if (inode.getType() != 0)
+        {
+            for (int j = 0; j < MAX_POINTERS; j++)
+            {
+                int blockNumber = inode.getPointer(j);
+                if (blockNumber > 0 &&
+                    blockNumber < superBlock->getNumberOfDiskBlocks())
+                {
+                    usedDataBlock[blockNumber] = true;
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < superBlock->getNumberOfDiskBlocks(); i++)
+    {
+        if (usedDataBlock[i])
+        {
+            usedDataBlocks++;
+        }
+    }
 
     cout << "\n========== FREE BLOCKS ==========\n";
 
@@ -637,6 +673,18 @@ void FileSystem::printFreeBlocks()
     }
 
     cout << "Total free blocks: " << totalFreeBlocks << "\n";
+    cout << "Superblock blocks in use: 1\n";
+    cout << "I-node blocks in use: " << superBlock->getNumberOfInodes() << "\n";
+    cout << "Data blocks in use: " << usedDataBlocks << "\n";
+
+    // Disk space is partitioned into metadata, file data, and the free list.
+    int accountedBlocks =
+        1 + superBlock->getNumberOfInodes() +
+        usedDataBlocks + totalFreeBlocks;
+    cout << "Consistency check: " << accountedBlocks << " == "
+         << superBlock->getNumberOfDiskBlocks();
+    cout << (accountedBlocks == superBlock->getNumberOfDiskBlocks()
+             ? " (PASS)\n" : " (FAIL)\n");
     cout << "=================================\n";
 
     delete superBlock;
