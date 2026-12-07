@@ -1,4 +1,5 @@
 # COP4634 Project 4: File System
+Sienna Thomas, David Owen, Layla Wilson
 
 This project implements a small file system backed by a regular host file that
 acts as a virtual disk. It stores a superblock, a fixed table of inodes, file
